@@ -1,310 +1,222 @@
 <?php
 
 namespace App\Http\Controllers;
-//
+
 use App\Models\Event;
+use App\Models\Company;
+use App\Models\Task;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Validator;
+use Illuminate\Http\JsonResponse;
 
 class EventController extends Controller
 {
-    /**
-     * Display a listing of the resource.
-     */
-    public function index()
+    public function index(Request $request): JsonResponse
     {
         try {
-            $events = Event::all();
+            $perPage = $request->get('per_page', 10);
+            $page = $request->get('page', 1);
+            
+            // Validasi per_page
+            if (!in_array($perPage, [5, 10, 25, 50])) {
+                $perPage = 10;
+            }
+            
+            // Tambahkan eager loading untuk relasi company dan task
+            $events = Event::with(['company:id_perusahaan,nama_perusahaan', 'task:id_tugas,nama_tugas'])
+                          ->orderBy('created_at', 'desc')
+                          ->paginate($perPage, ['*'], 'page', $page);
+            
             return response()->json([
                 'success' => true,
-                'message' => "Berhasil menampilkan semua kegiatan",
-                'data' => $events
+                'data' => [
+                    'data' => $events->items(),
+                    'current_page' => $events->currentPage(),
+                    'per_page' => $events->perPage(),
+                    'total' => $events->total(),
+                    'last_page' => $events->lastPage(),
+                    'from' => $events->firstItem() ?: 0,
+                    'to' => $events->lastItem() ?: 0,
+                    'links' => [
+                        'first' => $events->url(1),
+                        'last' => $events->url($events->lastPage()),
+                        'prev' => $events->previousPageUrl(),
+                        'next' => $events->nextPageUrl()
+                    ]
+                ],
+                'message' => 'Events retrieved successfully'
             ], 200);
         } catch (\Exception $e) {
             return response()->json([
                 'success' => false,
-                'message' => "Gagal menampilkan semua kegiatan",
+                'message' => 'Failed to retrieve events',
+                'error' => $e->getMessage()
+            ], 500);
+        }
+    }
+    
+    // Metode show dengan lazy loading
+    public function show($id): JsonResponse
+    {
+        try {
+            // Lazy loading pada 'company' dan 'task'
+            $event = Event::find($id);
+
+            if (!$event) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Event not found'
+                ], 404);
+            }
+            
+            // Akses relasi untuk memicu lazy loading
+            $event->company;
+            $event->task;
+
+            return response()->json([
+                'success' => true,
+                'data' => $event,
+                'message' => 'Event retrieved successfully'
+            ], 200);
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Failed to retrieve event',
                 'error' => $e->getMessage()
             ], 500);
         }
     }
 
-    /**
-     * Store a newly created resource in storage.
-     */
-    public function store(Request $request)
+    public function store(Request $request): JsonResponse
     {
-        $validator = Validator::make($request->all(), [
-            'title' => 'required|string|max:255',
-            'description' => 'required|string',
-            'date' => 'required|date'
-        ]);
-
-        if ($validator->fails()) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Validasi gagal',
-                'errors' => $validator->errors()
-            ], 422);
-        }
-
         try {
-            $event = Event::create($request->all());
+            $validatedData = $request->validate([
+                'title' => 'required|string|max:255',
+                'description' => 'nullable|string',
+                'date' => 'required|date',
+                'id_perusahaan' => 'nullable|integer|exists:company,id_perusahaan',
+                'id_tugas' => 'nullable|integer|exists:task,id_tugas',
+            ]);
+
+            $event = Event::create($validatedData);
+
+            // Lazy loading relasi setelah event dibuat
+            $event->load('company', 'task');
+
             return response()->json([
                 'success' => true,
-                'message' => 'Kegiatan berhasil disimpan',
-                'data' => $event
+                'data' => $event,
+                'message' => 'Event created successfully'
             ], 201);
-        } catch (\Exception $e) {
+        } catch (\Illuminate\Validation\ValidationException $e) {
             return response()->json([
                 'success' => false,
-                'message' => 'Gagal membuat kegiatan',
-                'error' => $e->getMessage()
-            ], 500);
-        }
-    }
-
-    /**
-     * Display the specified resource.
-     */
-    public function show(string $id)
-    {
-        try {
-            $event = Event::find($id);
-            
-            if (!$event) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Kegiatan tidak ditemukan'
-                ], 404);
-            }
-
-            return response()->json([
-                'success' => true,
-                'message' => 'Berhasil menampilkan kegiatan',
-                'data' => $event
-            ], 200);
-        } catch (\Exception $e) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Gagal menampilkan kegiatan',
-                'error' => $e->getMessage()
-            ], 500);
-        }
-    }
-
-    /**
-     * Update the specified resource in storage.
-     */
-    public function update(Request $request, string $id)
-    {
-        $validator = Validator::make($request->all(), [
-            'title' => 'sometimes|required|string|max:255',
-            'description' => 'sometimes|required|string',
-            'date' => 'sometimes|required|date'
-        ]);
-
-        if ($validator->fails()) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Validasi gagal',
-                'errors' => $validator->errors()
+                'message' => 'Validation failed',
+                'errors' => $e->errors()
             ], 422);
-        }
-
-        try {
-            $event = Event::find($id);
-            
-            if (!$event) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Kegiatan tidak ditemukan'
-                ], 404);
-            }
-
-            $event->update($request->all());
-
-            return response()->json([
-                'success' => true,
-                'message' => 'Kegiatan berhasil diperbarui',
-                'data' => $event->fresh()
-            ], 200);
         } catch (\Exception $e) {
             return response()->json([
                 'success' => false,
-                'message' => 'Gagal memperbarui kegiatan',
+                'message' => 'Failed to create event',
                 'error' => $e->getMessage()
             ], 500);
         }
     }
 
-    /**
-     * Remove the specified resource from storage.
-     */
-    public function destroy(string $id)
+    public function update(Request $request, $id): JsonResponse
     {
         try {
             $event = Event::find($id);
-            
+
             if (!$event) {
                 return response()->json([
                     'success' => false,
-                    'message' => 'Kegiatan tidak ditemukan'
+                    'message' => 'Event not found'
                 ], 404);
             }
 
-            // Simpan data sebelum dihapus untuk response
-            $deletedEvent = $event->toArray();
-            
-            // Hapus event
+            $validatedData = $request->validate([
+                'title' => 'required|string|max:255',
+                'description' => 'nullable|string',
+                'date' => 'required|date',
+                'id_perusahaan' => 'nullable|integer|exists:company,id_perusahaan',
+                'id_tugas' => 'nullable|integer|exists:task,id_tugas',
+            ]);
+
+            $event->update($validatedData);
+
+            // Lazy loading relasi setelah event diperbarui
+            $event->load('company', 'task');
+
+            return response()->json([
+                'success' => true,
+                'data' => $event,
+                'message' => 'Event updated successfully'
+            ], 200);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Validation failed',
+                'errors' => $e->errors()
+            ], 422);
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Failed to update event',
+                'error' => $e->getMessage()
+            ], 500);
+        }
+    }
+
+    public function destroy($id): JsonResponse
+    {
+        try {
+            $event = Event::find($id);
+
+            if (!$event) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Event not found'
+                ], 404);
+            }
+
             $event->delete();
 
             return response()->json([
                 'success' => true,
-                'message' => 'Kegiatan berhasil dihapus',
-                'data' => $deletedEvent
+                'message' => 'Event deleted successfully'
             ], 200);
         } catch (\Exception $e) {
             return response()->json([
                 'success' => false,
-                'message' => 'Gagal menghapus kegiatan',
+                'message' => 'Failed to delete event',
                 'error' => $e->getMessage()
             ], 500);
         }
     }
 
-    /**
-     * Delete multiple events
-     */
-    public function destroyMultiple(Request $request)
+    // Method tambahan untuk mendapatkan data untuk dropdown/select
+    public function getFormData(): JsonResponse
     {
-        $validator = Validator::make($request->all(), [
-            'ids' => 'required|array|min:1',
-            'ids.*' => 'required|integer|exists:events,id'
-        ]);
-
-        if ($validator->fails()) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Validasi gagal',
-                'errors' => $validator->errors()
-            ], 422);
-        }
-
         try {
-            $deletedCount = Event::whereIn('id', $request->ids)->delete();
+            $companies = Company::select('id_perusahaan', 'nama_perusahaan')
+                               ->orderBy('nama_perusahaan', 'asc')
+                               ->get();
+            $tasks = Task::select('id_tugas', 'nama_tugas')
+                        ->orderBy('nama_tugas', 'asc')
+                        ->get();
 
             return response()->json([
                 'success' => true,
-                'message' => "Berhasil menghapus {$deletedCount} kegiatan",
-                'deleted_count' => $deletedCount
+                'data' => [
+                    'companies' => $companies,
+                    'tasks' => $tasks
+                ],
+                'message' => 'Form data retrieved successfully'
             ], 200);
         } catch (\Exception $e) {
             return response()->json([
                 'success' => false,
-                'message' => 'Gagal menghapus kegiatan',
-                'error' => $e->getMessage()
-            ], 500);
-        }
-    }
-
-    /**
-     * Soft delete event (jika menggunakan SoftDeletes trait)
-     */
-    public function softDestroy(string $id)
-    {
-        try {
-            $event = Event::find($id);
-            
-            if (!$event) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Kegiatan tidak ditemukan'
-                ], 404);
-            }
-
-            // Menggunakan soft delete (perlu tambahkan SoftDeletes trait di Model)
-            $event->delete();
-
-            return response()->json([
-                'success' => true,
-                'message' => 'Kegiatan berhasil dihapus (soft delete)',
-                'data' => $event
-            ], 200);
-        } catch (\Exception $e) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Gagal menghapus kegiatan',
-                'error' => $e->getMessage()
-            ], 500);
-        }
-    }
-
-    /**
-     * Restore soft deleted event
-     */
-    public function restore(string $id)
-    {
-        try {
-            $event = Event::withTrashed()->find($id);
-            
-            if (!$event) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Kegiatan tidak ditemukan'
-                ], 404);
-            }
-
-            if (!$event->trashed()) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Kegiatan tidak dalam kondisi terhapus'
-                ], 400);
-            }
-
-            $event->restore();
-
-            return response()->json([
-                'success' => true,
-                'message' => 'Kegiatan berhasil dipulihkan',
-                'data' => $event
-            ], 200);
-        } catch (\Exception $e) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Gagal memulihkan kegiatan',
-                'error' => $e->getMessage()
-            ], 500);
-        }
-    }
-
-    /**
-     * Force delete (permanent delete)
-     */
-    public function forceDestroy(string $id)
-    {
-        try {
-            $event = Event::withTrashed()->find($id);
-            
-            if (!$event) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Kegiatan tidak ditemukan'
-                ], 404);
-            }
-
-            $deletedEvent = $event->toArray();
-            $event->forceDelete();
-
-            return response()->json([
-                'success' => true,
-                'message' => 'Kegiatan berhasil dihapus permanen',
-                'data' => $deletedEvent
-            ], 200);
-        } catch (\Exception $e) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Gagal menghapus kegiatan secara permanen',
+                'message' => 'Failed to retrieve form data',
                 'error' => $e->getMessage()
             ], 500);
         }
